@@ -3,6 +3,7 @@ import 'dart:async';
 
 // Flutter imports:
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/svg.dart';
 
 // Package imports:
 import 'package:zego_uikit/zego_uikit.dart';
@@ -24,6 +25,9 @@ import 'package:zego_uikit_prebuilt_call/src/minimizing/data.dart';
 import 'package:zego_uikit_prebuilt_call/src/minimizing/defines.dart';
 import 'package:zego_uikit_prebuilt_call/src/minimizing/mini_button.dart';
 import 'package:zego_uikit_prebuilt_call/src/minimizing/overlay_machine.dart';
+
+import 'call_action_bar.dart';
+import 'call_action_button.dart';
 
 /// @nodoc
 class ZegoCallBottomMenuBar extends StatefulWidget {
@@ -48,6 +52,8 @@ class ZegoCallBottomMenuBar extends StatefulWidget {
   final ValueNotifier<bool> chatViewVisibleNotifier;
   final ZegoCallPopUpManager popUpManager;
 
+  final String? callRecordedText;
+
   const ZegoCallBottomMenuBar({
     super.key,
     required this.config,
@@ -65,6 +71,7 @@ class ZegoCallBottomMenuBar extends StatefulWidget {
     this.height,
     this.borderRadius,
     this.backgroundColor,
+    this.callRecordedText,
   });
 
   @override
@@ -103,44 +110,141 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueNotifierSliderVisibility(
-      visibilityNotifier: widget.visibilityNotifier,
-      endOffset: const Offset(0.0, 3.0),
-      child: Container(
-        margin: widget.config.bottomMenuBar.margin,
-        padding: widget.config.bottomMenuBar.padding,
-        height: widget.height ?? (widget.buttonSize.height + 2 * 3),
-        decoration: BoxDecoration(
-          color: widget.backgroundColor ?? Colors.transparent,
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(widget.borderRadius ?? 0),
-            topRight: Radius.circular(widget.borderRadius ?? 0),
-          ),
-        ),
-        child: CustomScrollView(
-          scrollDirection: Axis.horizontal,
-          slivers: [
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: getDisplayButtons(context),
-              ),
-            ),
-          ],
+    return Container(
+      margin: widget.config.bottomMenuBar.margin,
+      padding: widget.config.bottomMenuBar.padding,
+      decoration: BoxDecoration(
+        color: widget.backgroundColor ?? Colors.transparent,
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(widget.borderRadius ?? 0),
+          topRight: Radius.circular(widget.borderRadius ?? 0),
         ),
       ),
+      child: bottomArea(),
     );
   }
 
+  Widget bottomArea() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 7.5, horizontal: 16),
+          decoration: BoxDecoration(
+            borderRadius: const BorderRadius.all(Radius.circular(50)),
+            color: Colors.white.withValues(alpha: 0.3),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SvgPicture.asset(
+                'assets/icons/warning_call.svg',
+                package: 'zego_uikit_prebuilt_call',
+                height: 18,
+                width: 18,
+                colorFilter:
+                    const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+              ),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 1.0),
+                child: Text(
+                  widget.callRecordedText ?? 'All calls are recorded.',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w400,
+                    fontFamily: 'IBMPlexSansArabic',
+                    package: 'zego_uikit_prebuilt_call',
+                    height: 0,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        CallActionsBar(
+          onEndCall: () => _handleHangUp(),
+          onMicStatusChange: (micStatus) {
+            ZegoUIKit().turnMicrophoneOn(micStatus);
+          },
+          onSpeakerStatusChange: (speakerStatus) {
+            ZegoUIKit().setAudioOutputToSpeaker(speakerStatus);
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _handleHangUp() async {
+    if (!hangupButtonClickableNotifier.value) return;
+
+    /// prevent controller's hangUp function call after leave button click
+    widget.isHangUpRequestingNotifier?.value = true;
+
+    final hangUpConfirmationEvent =
+        ZegoCallHangUpConfirmationEvent(context: context);
+    Future<bool> defaultConfirmation() async {
+      return widget.defaultHangUpConfirmationAction(hangUpConfirmationEvent);
+    }
+
+    var canHangUp = true;
+    if (widget.events.onHangUpConfirmation != null) {
+      canHangUp = await widget.events.onHangUpConfirmation?.call(
+            hangUpConfirmationEvent,
+            defaultConfirmation,
+          ) ??
+          true;
+    } else {
+      canHangUp = await defaultConfirmation.call();
+    }
+    if (!canHangUp) {
+      /// restore controller's leave status
+      widget.isHangUpRequestingNotifier?.value = false;
+      return;
+    }
+
+    ZegoLoggerService.logInfo(
+      'restore mini state by hang up',
+      tag: 'call',
+      subTag: 'bottom bar',
+    );
+    ZegoCallMiniOverlayMachine().changeState(
+      ZegoCallMiniOverlayPageState.idle,
+    );
+
+    await ZegoUIKitPrebuiltCallController().pip.cancelBackground();
+
+    final callEndEvent = ZegoCallEndEvent(
+      callID: widget.minimizeData.callID,
+      reason: ZegoCallEndReason.localHangUp,
+      isFromMinimizing: ZegoCallMiniOverlayPageState.inCallMinimized ==
+          ZegoUIKitPrebuiltCallController().minimize.state,
+      invitationData: ZegoUIKitPrebuiltCallInvitationService()
+          .private
+          .currentCallInvitationData,
+    );
+    defaultEndAction() {
+      widget.defaultEndAction(callEndEvent);
+    }
+
+    if (widget.events.onCallEnd != null) {
+      widget.events.onCallEnd!.call(callEndEvent, defaultEndAction);
+    } else {
+      defaultEndAction.call();
+    }
+
+    /// restore controller's leave status
+    widget.isHangUpRequestingNotifier?.value = false;
+  }
+
   List<Widget> getDisplayButtons(BuildContext context) {
-    final needRestoreDeviceState =
-        widget.minimizeData.inCall?.isPrebuiltFromMinimizing == true ||
-            ZegoUIKitPrebuiltCallController()
-                .pip
-                .private
-                .pipImpl()
-                .isRestoredFromPIP;
+    final needRestoreDeviceState = widget.minimizeData.inCall?.isPrebuiltFromMinimizing == true ||
+        ZegoUIKitPrebuiltCallController().pip.private.pipImpl().isRestoredFromPIP;
 
     final buttonList = <Widget>[
       ...getDefaultButtons(
@@ -148,17 +252,13 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
         cameraDefaultValueFunc: needRestoreDeviceState
             ? () {
                 /// if is minimizing, take the local device state
-                return ZegoUIKit()
-                    .getCameraStateNotifier(ZegoUIKit().getLocalUser().id)
-                    .value;
+                return ZegoUIKit().getCameraStateNotifier(ZegoUIKit().getLocalUser().id).value;
               }
             : null,
         microphoneDefaultValueFunc: needRestoreDeviceState
             ? () {
                 /// if is minimizing, take the local device state
-                return ZegoUIKit()
-                    .getMicrophoneStateNotifier(ZegoUIKit().getLocalUser().id)
-                    .value;
+                return ZegoUIKit().getMicrophoneStateNotifier(ZegoUIKit().getLocalUser().id).value;
               }
             : null,
         speakerDefaultValueFunc: needRestoreDeviceState
@@ -181,8 +281,7 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
     if (buttonList.length > widget.config.bottomMenuBar.maxCount) {
       /// the list count exceeds the limit, so divided into two parts,
       /// one part display in the Menu bar, the other part display in the menu with more buttons
-      displayButtonList = buttonList.sublist(
-          0, widget.config.bottomMenuBar.maxCount - 1)
+      displayButtonList = buttonList.sublist(0, widget.config.bottomMenuBar.maxCount - 1)
         ..add(
           buttonWrapper(
             child: ZegoMoreButton(
@@ -197,8 +296,7 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
                     },
                     microphoneDefaultValueFunc: () {
                       return ZegoUIKit()
-                          .getMicrophoneStateNotifier(
-                              ZegoUIKit().getLocalUser().id)
+                          .getMicrophoneStateNotifier(ZegoUIKit().getLocalUser().id)
                           .value;
                     },
                     speakerDefaultValueFunc: () {
@@ -303,105 +401,131 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
 
     switch (buttonName) {
       case ZegoCallMenuBarButtonName.toggleMicrophoneButton:
-        return ZegoToggleMicrophoneButton(
-          buttonSize: buttonSize,
-          iconSize: iconSize,
-          defaultOn: microphoneDefaultValueFunc?.call() ??
-              widget.config.turnOnMicrophoneWhenJoining,
+        return ValueListenableBuilder<bool>(
+          valueListenable: ZegoUIKit().getMicrophoneStateNotifier(
+            ZegoUIKit().getLocalUser().id,
+          ),
+          builder: (context, micIsOn, _) {
+            return GestureDetector(
+              onTap: () => ZegoUIKit().turnMicrophoneOn(!micIsOn),
+              child: CallActionButon(
+                icon: micIsOn ? Icons.mic_none_outlined : Icons.mic_off_outlined,
+                iconType: IconType.callActions,
+              ),
+            );
+          },
         );
       case ZegoCallMenuBarButtonName.switchAudioOutputButton:
-        return ZegoSwitchAudioOutputButton(
-          buttonSize: buttonSize,
-          iconSize: iconSize,
-          defaultUseSpeaker: speakerDefaultValueFunc?.call() ??
-              widget.config.useSpeakerWhenJoining,
+        return ValueListenableBuilder<ZegoUIKitAudioRoute>(
+          valueListenable: ZegoUIKit().getAudioOutputDeviceNotifier(
+            ZegoUIKit().getLocalUser().id,
+          ),
+          builder: (context, route, _) {
+            final speakerIsOn = route == ZegoUIKitAudioRoute.speaker;
+            return GestureDetector(
+              onTap: () => ZegoUIKit().setAudioOutputToSpeaker(!speakerIsOn),
+              child: CallActionButon(
+                icon: speakerIsOn
+                    ? Icons.volume_up_outlined
+                    : Icons.volume_off_outlined,
+                iconType: IconType.callActions,
+              ),
+            );
+          },
         );
       case ZegoCallMenuBarButtonName.toggleCameraButton:
         return ZegoToggleCameraButton(
           buttonSize: buttonSize,
           iconSize: iconSize,
-          defaultOn: cameraDefaultValueFunc?.call() ??
-              widget.config.turnOnCameraWhenJoining,
+          defaultOn: cameraDefaultValueFunc?.call() ?? widget.config.turnOnCameraWhenJoining,
         );
       case ZegoCallMenuBarButtonName.switchCameraButton:
         return ZegoSwitchCameraButton(
           buttonSize: buttonSize,
           iconSize: iconSize,
-          defaultUseFrontFacingCamera: ZegoUIKit()
-              .getUseFrontFacingCameraStateNotifier(
-                  ZegoUIKit().getLocalUser().id)
-              .value,
+          defaultUseFrontFacingCamera:
+              ZegoUIKit().getUseFrontFacingCameraStateNotifier(ZegoUIKit().getLocalUser().id).value,
         );
       case ZegoCallMenuBarButtonName.hangUpButton:
-        return ZegoLeaveButton(
-          buttonSize: buttonSize,
-          iconSize: iconSize,
-          clickableNotifier: hangupButtonClickableNotifier,
-          onLeaveConfirmation: (context) async {
-            /// prevent controller's hangUp function call after leave button click
-            widget.isHangUpRequestingNotifier?.value = true;
+        return ValueListenableBuilder<bool>(
+          valueListenable: hangupButtonClickableNotifier,
+          builder: (context, isClickable, _) {
+            return GestureDetector(
+              onTap: !isClickable
+                  ? null
+                  : () async {
+                      /// prevent controller's hangUp function call after leave button click
+                      widget.isHangUpRequestingNotifier?.value = true;
 
-            final hangUpConfirmationEvent = ZegoCallHangUpConfirmationEvent(
-              context: context,
+                      final hangUpConfirmationEvent =
+                          ZegoCallHangUpConfirmationEvent(context: context);
+                      Future<bool> defaultConfirmation() async {
+                        return widget.defaultHangUpConfirmationAction(
+                            hangUpConfirmationEvent);
+                      }
+
+                      var canHangUp = true;
+                      if (widget.events.onHangUpConfirmation != null) {
+                        canHangUp = await widget.events.onHangUpConfirmation
+                                ?.call(
+                                  hangUpConfirmationEvent,
+                                  defaultConfirmation,
+                                ) ??
+                            true;
+                      } else {
+                        canHangUp = await defaultConfirmation.call();
+                      }
+                      if (!canHangUp) {
+                        /// restore controller's leave status
+                        widget.isHangUpRequestingNotifier?.value = false;
+                        return;
+                      }
+
+                      ZegoLoggerService.logInfo(
+                        'restore mini state by hang up',
+                        tag: 'call',
+                        subTag: 'bottom bar',
+                      );
+                      ZegoCallMiniOverlayMachine().changeState(
+                        ZegoCallMiniOverlayPageState.idle,
+                      );
+
+                      await ZegoUIKitPrebuiltCallController()
+                          .pip
+                          .cancelBackground();
+
+                      final callEndEvent = ZegoCallEndEvent(
+                        callID: widget.minimizeData.callID,
+                        reason: ZegoCallEndReason.localHangUp,
+                        isFromMinimizing:
+                            ZegoCallMiniOverlayPageState.inCallMinimized ==
+                                ZegoUIKitPrebuiltCallController().minimize.state,
+                        invitationData: ZegoUIKitPrebuiltCallInvitationService()
+                            .private
+                            .currentCallInvitationData,
+                      );
+                      defaultEndAction() {
+                        widget.defaultEndAction(callEndEvent);
+                      }
+
+                      if (widget.events.onCallEnd != null) {
+                        widget.events.onCallEnd!
+                            .call(callEndEvent, defaultEndAction);
+                      } else {
+                        defaultEndAction.call();
+                      }
+
+                      /// restore controller's leave status
+                      widget.isHangUpRequestingNotifier?.value = false;
+                    },
+              child: Opacity(
+                opacity: isClickable ? 1.0 : 0.5,
+                child: const CallActionButon(
+                  icon: Icons.call_end,
+                  iconType: IconType.endCall,
+                ),
+              ),
             );
-            defaultAction() async {
-              return widget
-                  .defaultHangUpConfirmationAction(hangUpConfirmationEvent);
-            }
-
-            var canHangUp = true;
-            if (widget.events.onHangUpConfirmation != null) {
-              canHangUp = await widget.events.onHangUpConfirmation?.call(
-                    hangUpConfirmationEvent,
-                    defaultAction,
-                  ) ??
-                  true;
-            } else {
-              canHangUp = await defaultAction.call();
-            }
-            if (!canHangUp) {
-              /// restore controller's leave status
-              widget.isHangUpRequestingNotifier?.value = false;
-            }
-            return canHangUp;
-          },
-          onPress: () async {
-            ZegoLoggerService.logInfo(
-              'restore mini state by hang up',
-              tag: 'call',
-              subTag: 'bottom bar',
-            );
-            ZegoCallMiniOverlayMachine().changeState(
-              ZegoCallMiniOverlayPageState.idle,
-            );
-
-            await ZegoUIKitPrebuiltCallController().pip.cancelBackground();
-
-            // await ZegoUIKitPrebuiltCallInvitationService()
-            //     .private
-            //     .clearInvitation();
-
-            final callEndEvent = ZegoCallEndEvent(
-              callID: widget.minimizeData.callID,
-              reason: ZegoCallEndReason.localHangUp,
-              isFromMinimizing: ZegoCallMiniOverlayPageState.inCallMinimized ==
-                  ZegoUIKitPrebuiltCallController().minimize.state,
-              invitationData: ZegoUIKitPrebuiltCallInvitationService()
-                  .private
-                  .currentCallInvitationData,
-            );
-            defaultAction() {
-              widget.defaultEndAction(callEndEvent);
-            }
-
-            if (widget.events.onCallEnd != null) {
-              widget.events.onCallEnd!.call(callEndEvent, defaultAction);
-            } else {
-              defaultAction.call();
-            }
-
-            /// restore controller's leave status
-            widget.isHangUpRequestingNotifier?.value = false;
           },
         );
       case ZegoCallMenuBarButtonName.showMemberListButton:
@@ -456,7 +580,6 @@ class _ZegoCallBottomMenuBarState extends State<ZegoCallBottomMenuBar> {
   }
 
   void oHangUpRequestingChanged() {
-    hangupButtonClickableNotifier.value =
-        !(widget.isHangUpRequestingNotifier?.value ?? false);
+    hangupButtonClickableNotifier.value = !(widget.isHangUpRequestingNotifier?.value ?? false);
   }
 }
